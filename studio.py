@@ -11,6 +11,7 @@ import numpy as np
 from Abletonius import ROOT, closest, music_words, name_key, publish
 from melody import transcribe
 from scale_walk import scale_walk
+from music import bassline, edit_notes, genre_parts, local_music, musical_request, style_list, spoken_command
 from providers import Ollama, Whisper, validate_plan
 
 
@@ -127,6 +128,13 @@ If state.instrument is present, applying an instrument means replace. Acoustic b
 {"op":"audition","name":"Upright Bass"} preview a preset without changing the track.
 {"op":"end_preview"} stop preview. {"op":"undo"} restore the previous instrument only.
 {"op":"tempo","bpm":95} only if tempo requested.
+{"op":"bassline","key":"E","mode":"dorian","bars":4,"style":"funk","syncopation":0.75,"humanization":0.15,"variation":0.3}
+Prefer this for bass lines. Styles: funk, hip-hop, walking, disco, straight, two-step, liquid, jungle,
+neurofunk, one-drop, dub, rockers, steppers, boom-bap, lo-fi, trap. Weights range 0 to 1.
+{"op":"edit","kind":"vary","first":4,"last":4,"amount":0.35} edits a copy of the actual selected clip.
+Use edit alone. Bar numbers are inclusive starting at 1. last=0 means through the end.
+Kinds: vary or humanize (amount 0 to 1), swing (0.50 to 0.75), transpose (integer semitones).
+For changes to existing bars always use edit, never regenerate notes from history.
 {"op":"clip","beats":4,"notes":[[40,0,0.75,90],[43,1,0.5,80],[47,2,1,85],[38,3,0.5,78]]} compose all MIDI notes,
 integer pitch, start in quarter beats from 0, duration in beats, integer velocity 1-127.
 Use state.bar beats per measure. Keep notes inside loop. Variations create a full new clip.
@@ -154,6 +162,11 @@ def plan(planner, command, state, history, docs=()):
     walk = scale_walk(command, state.get("bar", 4))
     if walk:
         return [walk]
+    intent = musical_request(command)
+    if intent:
+        if intent["op"] == "groove":
+            return genre_parts(intent, state)
+        return [bassline(intent, state) if intent["op"] == "bassline" else intent]
     text = re.sub(r"[,;:]\s*", " ", command.strip().casefold()).rstrip(".!? ")
     if text in ("undo", "undo that", "undo instrument change", "switch it back",
                 "switch it back to the previous instrument", "restore the previous instrument"):
@@ -207,6 +220,7 @@ Use exact names including Dry/Wet and Decay Time when present. Values are percen
     result = planner.generate([dict(role="system", content=prompt),
                                dict(role="user", content=f"Context: {context}\nRequest: {command}")])
     actions = validate_plan(result)
+    actions = [bassline(a, state) if a["op"] == "bassline" else a for a in actions]
     if docs:
         actions = reuse_effects(actions, state)
     if separate_tracks(command) and re.search(r"\b(groove|arrangement|loops?|beat|song)\b", command, re.I):
@@ -446,7 +460,32 @@ def check_parameter(action, state):
     action.update(device=devices[0]["name"], param=params[0])
 
 
+def read_clip(state):
+    if not state.get("clip_readback"):
+        raise ValueError("Save the set and restart Live with the Phase 3 Remote Script for clip editing.")
+    return live(dict(op="read_clip", target=state["target"]))
+
+
+def edit_clip(action, state):
+    source = read_clip(state)
+    if action.get("last") == 0:
+        action = dict(action)
+        del action["last"]
+    changes = edit_notes(source, action)
+    # Validate changed notes only. Preserve untouched Live notes and expression data.
+    checked = prepare_clip(dict(beats=source["beats"], notes=[row[1:] for row in changes]))
+    changes = [[row[0], *note] for row, note in zip(changes, checked["notes"])]
+    return live(dict(op="edit_copy", target=state["target"], source=source, changes=changes))
+
+
 def run_actions(actions, state, command, history):
+    if any(isinstance(a, dict) and a.get("op") == "edit" for a in actions):
+        if len(actions) != 1:
+            raise ValueError("Select the clip first and request the edit on its own.")
+        print(edit_clip(actions[0], state))
+        history.append([command, actions[0]])
+        del history[:-4]
+        return
     allowed = {"create", "select", "rename", "tempo", "search", "instrument", "clip",
                "effect", "set", "hum", "play", "stop", "state", "replace", "audition",
                "end_preview", "undo"}
@@ -619,22 +658,65 @@ def main(recognizer=None, planner=None):
     history = []
     continuous = False
     delay = 0
-    print("Abletonius | Enter: voice | /listen | /hum | /tracks | /instruments | /effects | /ask | /find | /quit")
+    print("Abletonius | Enter: voice | /listen | /hum | /tracks | /bass | /clip | /vary | /swing | /ask | /quit")
     while True:
         try:
             if delay:
                 time.sleep(delay)
             command = "" if continuous else input("> ").strip()
-            if command == "/quit":
-                break
+            if not command:
+                try:
+                    command = speech(recognizer)
+                    delay = 0
+                except Silence:
+                    delay = 0
+                    if continuous:
+                        continue
+                    raise
+                except Exception:
+                    if continuous:
+                        delay = min(5, max(1, delay * 2))
+                    raise
+                if not command:
+                    if continuous:
+                        continue
+                    raise ValueError("No speech detected")
+                print(command)
+                if re.search(r"\bstop listening\b", command, re.I):
+                    continuous = False
+                    continue
+                if unfinished(command):
+                    print("That sounded unfinished. Please repeat the full request. No changes made.")
+                    continue
+                command = spoken_command(command)
+                if command.startswith("/"):
+                    print(command)
             if command == "/listen":
                 continuous = True
-                command = ""
+                continue
+            if command == "/quit":
+                break
             if command.startswith("/"):
+                if command == "/styles":
+                    print(style_list())
+                    continue
                 if command.split()[0] in ("/ask", "/find"):
                     handle_question(command, planner)
                     continue
                 state = live(dict(op="state"))
+                if command == "/clip":
+                    clip = read_clip(state)
+                    print(f"Slot {clip['slot'] + 1} | {clip['name']} | {clip['beats']:g} beats | "
+                          f"{len(clip['notes'])} notes")
+                    print(clip["notes"])
+                    continue
+                if command.split()[0] in ("/bass", "/groove", "/drums", "/keys", "/swing", "/vary", "/humanize", "/transpose"):
+                    requested = local_music(command)
+                    if requested["op"] == "bassline":
+                        requested = bassline(requested, state)
+                    actions = genre_parts(requested, state) if requested["op"] == "groove" else [requested]
+                    run_actions(actions, state, command, history)
+                    continue
                 if command == "/effects":
                     print("\n".join(installed_effects(state)))
                     continue
@@ -646,30 +728,6 @@ def main(recognizer=None, planner=None):
                     continue
                 actions = demo() if command == "/demo" else [local_action(command)]
             else:
-                if not command:
-                    try:
-                        command = speech(recognizer)
-                        delay = 0
-                    except Silence:
-                        delay = 0
-                        if continuous:
-                            continue
-                        raise
-                    except Exception:
-                        if continuous:
-                            delay = min(5, max(1, delay * 2))
-                        raise
-                    if not command:
-                        if continuous:
-                            continue
-                        raise ValueError("No speech detected")
-                    print(command)
-                    if re.search(r"\bstop listening\b", command, re.I):
-                        continuous = False
-                        continue
-                    if unfinished(command):
-                        print("That sounded unfinished. Please repeat the full request. No changes made.")
-                        continue
                 if handle_question(command, planner):
                     continue
                 state = live(dict(op="state"))

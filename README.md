@@ -2,7 +2,7 @@
 
 Voice-driven MIDI sketching for Ableton Live 12 on Windows. Experimental. Start with a disposable set, headphones and low monitor volume. Commands act immediately.
 
-See the [five-phase roadmap](ROADMAP.md) for the local-first architecture, current Phase 2 evaluation and plans for composition, audio analysis and personalization.
+See the [five-phase roadmap](ROADMAP.md) for local inference, retrieval, Phase 3 composition and plans for audio analysis and personalization.
 
 ## Setup
 
@@ -25,6 +25,37 @@ See the [five-phase roadmap](ROADMAP.md) for the local-first architecture, curre
    ~~~
 
    After setup, the default client works offline. Speech uses faster-whisper small.en on the CPU with INT8 and Silero VAD. Planning uses Qwen3 via Ollama on 127.0.0.1:11434. The first command can be slow while the models load. If the server is unavailable, start Ollama and check `ollama list`. Slash commands work without either model.
+
+## Phase 3 — Composition and clip editing
+
+Start with a MIDI track containing a bass instrument. Say “Give me a funky, syncopated four-bar bass line in E Dorian.” The engine chooses rhythm, velocity, scale degrees and articulation locally. Select the clip in Session View and change a note in bar one by hand. Say “Give me a variation of bar four.” The original stays in its slot. The new clip should retain your manual edit.
+
+| Command | Result |
+| --- | --- |
+| `/styles` | List groove profiles, suggested tempos and presets. |
+| `/bass E dorian 4 funk` | Create a bass line on the selected MIDI track. |
+| `/drums D minor 4 jungle` | Write a break pattern on an existing kit. |
+| `/keys G major 4 one-drop` | Write short offbeat chords on an existing instrument. |
+| `/groove F minor 4 liquid 172` | Append drums, bass and keys, set global tempo to 172 and launch three clips. |
+| `/clip` | Inspect the current MIDI loop. Rows show pitch, onset relative to loop start, duration and velocity. |
+| `/vary 4` | Change timing, articulation and accents in bar four while preserving pitches. |
+| `/swing 60 2-4` | Place eligible eighth-note offbeats at 60 percent of each beat in bars two through four. |
+| `/humanize 15` | Apply small timing and velocity variations across the loop. |
+| `/transpose -12 3-4` | Lower the last two bars of a four-bar clip by an octave. |
+
+The generation syntax is `/groove ROOT MODE BARS STYLE [BPM]`. Single-part commands use the same first four arguments. A full groove creates new tracks, including when the same names already exist. Omit BPM to retain the current tempo. Genre templates assume 4/4. Use whole bars and stay within Live's free slots and the client's 512-note limit per clip. For long, dense drum patterns try a shorter loop. Modes include major, minor, Dorian, Mixolydian, Phrygian, Lydian and harmonic-minor. The generator uses Live's enabled scale when the key and mode are omitted from a recognized genre request. Otherwise the fallback is C major. The separate scale-walk shortcut has its own C major default.
+
+Edits target the highlighted nonempty Session slot on the selected track, then the playing clip, then the only filled slot. If ambiguous, highlight the clip explicitly. The client reads the loop fresh on each edit. Bar numbers start at the loop start and membership follows note onset. The bridge duplicates into the first empty slot, modifies the copied notes and checks the result before launching. No free slot or a changed source stops the edit. `/undo` still applies only to instrument replacements. To return to the earlier phrase, launch its original clip.
+
+### Genre production guides
+
+| Style family | Generator profiles | Example |
+| --- | --- | --- |
+| [Drum & Bass](knowledge/production/drum-and-bass.md) | `two-step`, `liquid`, `jungle`, `neurofunk` | “Build a four-bar liquid drum and bass groove in F minor at 172 BPM.” |
+| [Reggae](knowledge/production/reggae.md) | `one-drop`, `rockers`, `steppers`, `dub` | “Write a four-bar reggae one-drop bassline in A minor.” |
+| [Hip-hop](knowledge/production/hip-hop.md) | `hip-hop`, `boom-bap`, `lo-fi`, `trap` | “Make a four-bar boom bap groove in D minor at 93 BPM.” |
+
+Try “How should I build a Reese bass for neurofunk?”, “What is the difference between one-drop and steppers?” or “How do I tune an 808 for trap?” These are production lessons. The generator writes original Session MIDI, not sampled breaks, audio resampling, synth patch design or Arrangement automation. Rebuild the index after updating the guides.
 
 ## Phase 2 — Local knowledge and planning
 
@@ -63,6 +94,9 @@ Run `.\.venv\Scripts\python.exe evaluate_knowledge.py` to compare local plans wi
 - Press Enter and say “Write a two-bar syncopated E minor bass line.” The app launches a new clip in the first empty slot. Try “Keep the first bar and take the second up an octave.” The previous clip stays available.
 - Say “Add Reverb” then “Set Reverb Dry/Wet to 15 percent.” Stock effect discovery depends on Live's browser layout and language. Check the device chain after loading. If unavailable, drag the effect onto the track and use its exact name. Percentages refer to knob travel.
 - Type /listen for repeated voice commands. Say “Listen to this melody” and wait for the second Listening prompt before humming. Say “stop listening” or press Ctrl+C to pause. /play and /stop control transport. /quit exits. After an error, /listen waits for a new command without repeating the failed one. Microphone and transcription failures introduce a short delay of up to five seconds.
+- Say “slash” followed by a command and its arguments in one utterance. Abletonius prints the shortcut it heard and runs the same handler as the typed command. “Slash styles” lists available styles.
+- Say “Slash groove, F minor, four bars, liquid, 172” to create three tracks with instruments. “Groove, F minor, four, liquid, 172” also works. Omit the tempo to keep the current BPM.
+- Say “Slash keys, G major, four, one drop” to add a clip to the selected MIDI track. Load an instrument first for single parts such as keys, bass or drums. Saying just “slash keys” prints an example and keeps continuous listening active.
 - Pronounce bass normally. Speech recognition uses music vocabulary and corrects “base” to “bass” and “able bass” to “Abel Bass”. Preset and effect matching tolerates spacing, punctuation and small spelling differences. If several matches are too close, say the command again with a more specific name.
 - Voice capture waits up to 15 seconds for the first audible sound, then gives you up to 60 seconds to speak, including a 2.5-second quiet pause to finish. In continuous mode, idle windows repeat. If the recording hits its limit or the transcript ends with an unfinished phrase such as “use a”, repeat the full command. Humming retains the 30-second limit and 1.1-second pause. Avoid backing audio in the microphone. Sing one pitch at a time and separate repeated notes. The first stable note starts at beat zero. Vibrato and slides can split notes.
 - For a groove on separate tracks, Abletonius checks the plan before changing tempo or loading devices. If the planner supplies track setup but leaves out clips, the client asks for the missing music once before execution.
@@ -109,6 +143,6 @@ For optional paid OpenAI use, install `.\.venv\Scripts\python.exe -m pip install
 
 The client and Live script exchange expiring JSON files in ~/.abletonius under the same Windows user. Keep this directory private. No network listener or extra Live dependencies. Live processes requests on its display tick. A timeout can mean Live is busy. Inspect the project before retrying. Multi-action requests can partially succeed. Use Live's Undo for corrections.
 
-This version uses text feedback and Session View. It does not analyze the mix or read back manual MIDI edits. Changes to existing device knobs can affect every clip on that track. Test against your Live build before production use.
+This version uses text feedback and Session View. It reads manual edits to the selected MIDI loop. It does not analyze the mix. Changes to existing device knobs can affect every clip on that track. Test against your Live build before production use.
 
 Run `.\.venv\Scripts\python.exe -m unittest -v` for offline tests. Hardware, Live and cloud calls require separate smoke testing.

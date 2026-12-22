@@ -1,14 +1,14 @@
 # Abletonius development roadmap
 
-**Current stage — Phase 2 is implemented and in hands-on testing.** Speech, retrieval and planning run locally by default. Phase 1 field checks continue alongside testing documentation answers and device-aware plans.
+**Current stage — Phase 3 is implemented and in hands-on testing.** Local composition, Session clip readback and non-destructive variations now sit alongside speech and retrieval.
 
 This document carries forward the architecture proposed in the ChatGPT *Ableton AI Control Application* conversation. It records implementation decisions and testing separately from future proposals. See the [README](README.md) for installation and commands.
 
 | Phase | Status | What the musician should be able to do |
 | --- | --- | --- |
 | 1. Local inference | Implemented | Speak, hum and control Live without a cloud account. |
-| 2. Knowledge base | **Testing in Live** | Ask for a sound and get a plan grounded in the installed edition, devices and manuals. |
-| 3. Musical intelligence | Planned | Refine rhythm, harmony and phrasing while preserving the parts that already work. |
+| 2. Knowledge base | Implemented | Ask for a sound and get a plan grounded in the installed edition, devices and manuals. |
+| 3. Musical intelligence | **Testing in Live** | Refine rhythm, harmony and phrasing while preserving the parts that already work. |
 | 4. Audio awareness | Planned | Ask Abletonius to listen to playback and evaluate a change. |
 | 5. Personalization | Planned | Reuse preferred sounds and learn from accepted edits and corrections. |
 
@@ -36,8 +36,7 @@ flowchart TD
     Commands <-->|Expiring JSON files| Bridge[Remote Script]
     Bridge <--> Live[Ableton Live]
     Knowledge[Phase 2 documentation retrieval] --> LLM
-    Commands -.-> Music[Phase 3 music engine]
-    Music -.-> Commands
+    Commands <--> Music[Phase 3 music engine]
     Live -.-> Analysis[Phase 4 audio analysis]
     Analysis -.-> LLM
     Preferences[Phase 5 preferences] -.-> LLM
@@ -101,7 +100,7 @@ Run these checks from PowerShell after [setup](README.md#setup). The model compa
 
 [evaluate.py](evaluate.py) uses simulated Live state and never executes the resulting plans. For field tests, record the spoken request, transcript, selected track, expected action, observed result, latency and any correction. Keep synthetic checks separate from real microphone and playback results.
 
-**Known limits.** Follow-up edits rely on short conversation history. The client cannot reconstruct manually edited MIDI or hear the mix. It creates Session View clips and does not write a song to the Arrangement timeline. Multi-step operations can partially succeed. Feedback is text only. Piper is a candidate for local speech output, and CREPE or Basic Pitch could be evaluated against the current humming tests.
+**Known limits.** Conversation history remains short. Phase 3 adds MIDI clip readback. The client cannot hear the mix. It creates Session View clips and does not write a song to the Arrangement timeline. Multi-step operations can partially succeed. Feedback is text only. Piper is a candidate for local speech output, and CREPE or Basic Pitch could be evaluated against the current humming tests.
 
 ## Phase 2 — Documentation and capability retrieval
 
@@ -123,17 +122,17 @@ For “Make this guitar sound like it's floating in space,” retrieve ambient p
 
 **Evaluation.** The first [six-case comparison](evaluate_knowledge.py) passed on local Qwen3 8B. The three answers cited the Intro track limit, Windows MIDI-track shortcut and Reverb decay definition. The simulated guitar plan reused Reverb and set Dry/Wet and Decay Time. The baseline proposed adding a duplicate. Both paths blocked an unavailable Echo and accepted a valid 25 percent Dry/Wet request. The comparison combines retrieval and client checks, so it does not isolate model accuracy.
 
-**Remaining field checks.** After Live reloads the updated bridge, compare `/effects` with the browser. Try an ambient edit on a disposable track, verify the resulting device chain and listen to the result. Test plugin manuals and approved preferences after adding them. See the [setup and maintenance guide](README.md#building-and-maintaining-the-library).
+**Field checks.** The updated bridge returned 22 audio effects from Live 12 Intro. The Phase 3 index contains 2,434 passages after adding genre production notes. Try an ambient edit on a disposable track, verify the resulting device chain and listen to the result. Test plugin manuals and approved preferences after adding them. See the [setup and maintenance guide](README.md#building-and-maintaining-the-library).
 
 ## Phase 3 — Musical intelligence
 
 **Goal.** Let the model describe musical intent. A dedicated engine would generate and transform notes using theory, rhythmic patterns and controlled variation. Evaluate music21 for theory operations. Start with bass lines, swing and edits to a specified bar range.
 
-For “Give me a funky, syncopated four-bar bass line in E Dorian,” the planner could produce this **proposed** operation.
+For “Give me a funky, syncopated four-bar bass line in E Dorian,” the client recognizes this intent directly. The model can also return it as a structured action.
 
 ```json
 {
-  "operation": "generate_bassline",
+  "op": "bassline",
   "key": "E",
   "mode": "dorian",
   "bars": 4,
@@ -144,9 +143,9 @@ For “Give me a funky, syncopated four-bar bass line in E Dorian,” the planne
 }
 ```
 
-Read the actual clip before applying a follow-up edit so manual changes survive. Keep the existing MIDI validator between the engine and Live.
+The [music engine](music.py) turns scale degrees, rhythmic patterns and seeded variation into validated MIDI. The [genre profiles](genres.py) coordinate drum, bass and chord parts for Drum & Bass, reggae and hip-hop. Seven scales were cross-checked against music21. Using the interval tables directly keeps music21 out of the runtime. See the [commands and production guides](README.md#phase-3--composition-and-clip-editing).
 
-**Proposed exit check.** Generate a phrase, manually edit bar one, then request a variation of bar four. Verify that bars one through three are unchanged, all notes fit and the result sounds intentional.
+**Live verification.** In a blank Live 12 Intro set, the engine generated 28 notes across four bars in E Dorian. A separate bridge edit changed one bar-one note to stand in for a manual correction. After requesting a variation of bar four, all 21 earlier notes matched the edited source and seven notes in bar four changed. The original and each copy remained available. Remaining checks include listening to the groove profiles, edits made directly in the piano roll, and nonstandard drum mappings.
 
 ## Phase 4 — Audio awareness
 

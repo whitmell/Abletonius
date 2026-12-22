@@ -4,6 +4,7 @@ import re
 from functools import lru_cache
 
 from build_knowledge import DATA, GROUPS
+from genres import genre, STYLES
 
 
 @lru_cache(maxsize=1)
@@ -60,6 +61,7 @@ class Library:
         if group and group not in GROUPS:
             raise ValueError("Choose a collection from " + ", ".join(GROUPS))
         q = terms(query)
+        style = genre(query)
         if not q:
             raise ValueError("Enter a topic or question")
         vector = self.encoder.encode(["Represent this sentence for searching relevant passages: " + query])[0]
@@ -72,6 +74,11 @@ class Library:
                 continue
             title, body = self.words[point.id]
             score = point.score + (.23 * len(q & title) + .14 * len(q & body)) / len(q)
+            if style and doc["group"] == "production":
+                if STYLES[style].family.replace(" ", "-") + ".md" in doc["source"]:
+                    score += .25
+                if terms(style) <= title and terms(style) <= q:
+                    score += .2
             if doc["group"] == "capabilities" and q & {"intro", "limit", "limits", "maximum"}:
                 score += .18
             if "windows" in q and "shortcuts" in title:
@@ -95,10 +102,11 @@ class Library:
         results, seen = [], set()
         for score, i in sorted(scored, reverse=True):
             doc = self.docs[i]
-            if doc["source"] in seen or score < .48:
+            identity = (doc["source"], doc["title"])
+            if identity in seen or score < .48:
                 continue
             results.append(doc)
-            seen.add(doc["source"])
+            seen.add(identity)
             if len(results) == limit:
                 break
         return results
@@ -138,13 +146,15 @@ def knowledge_request(command):
     key, _, query = text.partition(" ")
     if key.casefold() in ("/ask", "/find"):
         return key.casefold(), query
-    if re.match(r"^(how (do|can|many|much|does|to)|what|which|why|explain|can i|"
+    if re.match(r"^(how (do|can|many|much|does|to|should|would)|what|which|why|explain|can i|"
                 r"where (is|can)|tell me about|does (live|intro))\b", text, re.I):
         return "/ask", text
     return None
 
 
 def relevant(command):
+    if genre(command):
+        return True
     return bool(re.search(r"\b(reverb|mix|echo|delay|compress\w*|eq|filter|space|float\w*|"
                           r"ambient|decay|wet|dry|warm\w*|bright\w*|muddy|punch\w*|"
                           r"saturat\w*|distort\w*|effect\w*|chords?|scales?|dorian|"

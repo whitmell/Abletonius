@@ -14,7 +14,7 @@ def publish(path, value):
     temp.replace(path)
 
 
-def write_clip(track, action, note_type, pending=None):
+def write_clip(track, action, note_type, pending=None, view=None):
     if not track.has_midi_input:
         raise ValueError("Select a MIDI track with an instrument")
     length, notes = action["beats"], action["notes"]
@@ -40,6 +40,8 @@ def write_clip(track, action, note_type, pending=None):
             if pending is not None:
                 pending.append(slot)
                 return "Prepared slot %d" % (index + 1)
+            if view is not None:
+                view.highlighted_clip_slot = slot
             slot.fire()
             return "Launched scene slot %d (%d notes)" % (index + 1, len(notes))
     raise ValueError("Add an empty scene first")
@@ -221,6 +223,97 @@ def swap(track, browser, action, library):
     return stem(name)
 
 
+def selected_slot(song, track):
+    slots = list(track.clip_slots)
+    selected = getattr(song.view, "highlighted_clip_slot", None)
+    if selected in slots and selected.has_clip:
+        return slots.index(selected)
+    playing = getattr(track, "playing_slot_index", -1)
+    if 0 <= playing < len(slots) and slots[playing].has_clip:
+        return playing
+    filled = [i for i, slot in enumerate(slots) if slot.has_clip]
+    if len(filled) == 1:
+        return filled[0]
+    raise ValueError("Select a Session MIDI clip to edit.")
+
+
+def loop_notes(clip):
+    return clip.get_notes_extended(0, 128, float(clip.loop_start),
+                                   float(clip.loop_end - clip.loop_start))
+
+
+def note_key(note):
+    return (note.start_time, note.pitch, note.duration, note.velocity, note.note_id)
+
+
+def snapshot(song, track):
+    index = selected_slot(song, track)
+    clip = track.clip_slots[index].clip
+    if not clip.is_midi_clip or clip.is_recording:
+        raise ValueError("Select a MIDI clip that is not recording")
+    notes = sorted(loop_notes(clip), key=note_key)
+    if not 1 <= len(notes) <= 512:
+        raise ValueError("Choose a loop with 1-512 notes")
+    return dict(slot=index, name=clip.name, start=clip.loop_start,
+                beats=clip.loop_end - clip.loop_start,
+                bar=4 * clip.signature_numerator / clip.signature_denominator,
+                ids=[n.note_id for n in notes],
+                notes=[[n.pitch, n.start_time - clip.loop_start, n.duration, n.velocity]
+                       for n in notes])
+
+
+def edit_copy(song, track, action):
+    source = snapshot(song, track)
+    if source != action["source"]:
+        raise ValueError("Clip or selection changed during the edit. Please repeat.")
+    slots = list(track.clip_slots)
+    dest = next((slot for slot in slots if not slot.has_clip), None)
+    if dest is None:
+        raise ValueError("Add an empty Session slot for the variation")
+    changes = action["changes"]
+    if not changes:
+        raise ValueError("No notes would change")
+    for i, pitch, start, length, velocity in changes:
+        if not (type(i) is int and 0 <= i < len(source["notes"]) and
+                type(pitch) is int and 0 <= pitch <= 127 and 1 <= velocity <= 127
+                and 0 <= start < source["beats"] and 0 < length <= source["beats"] - start + 1e-6):
+            raise ValueError("Invalid note change")
+    slots[source["slot"]].duplicate_clip_to(dest)
+    try:
+        clip = dest.clip
+        ordered = sorted(loop_notes(clip), key=note_key)
+        if [[n.pitch, n.start_time - clip.loop_start, n.duration, n.velocity]
+                for n in ordered] != source["notes"]:
+            raise ValueError("Could not verify duplicated notes")
+        changes_by_id = {ordered[i].note_id: values for i, *values in changes}
+        subset = clip.get_notes_by_id(tuple(changes_by_id))
+        if len(subset) != len(changes):
+            raise ValueError("Could not match notes in copy")
+        for note in subset:
+            pitch, start, duration, velocity = changes_by_id[note.note_id]
+            note.pitch = pitch
+            note.start_time = float(source["start"] + start)
+            note.duration = float(duration)
+            note.velocity = float(velocity)
+        clip.apply_note_modifications(subset)
+        expected = list(source["notes"])
+        for i, *values in changes:
+            expected[i] = values
+        actual = [[n.pitch, n.start_time - clip.loop_start, n.duration, n.velocity]
+                  for n in loop_notes(clip)]
+        if len(actual) != len(expected) or any(
+                abs(a - b) > .001 for row, wanted in zip(sorted(actual), sorted(expected))
+                for a, b in zip(row, wanted)):
+            raise ValueError("Live could not apply the variation exactly. Original preserved.")
+        clip.name = "Variation of " + source["name"][:80]
+    except Exception:
+        dest.delete_clip()
+        raise
+    song.view.highlighted_clip_slot = dest
+    dest.fire()
+    return "Launched variation in slot %d (%d notes changed)" % (slots.index(dest) + 1, len(changes))
+
+
 def execute(song, browser, action, note_type, library=None):
     track = song.view.selected_track
     op = action["op"]
@@ -240,7 +333,10 @@ def execute(song, browser, action, note_type, library=None):
     if op == "state":
         synth = instrument(track) if library is not None else None
         return dict(target=target, bpm=song.tempo, instrument=synth.name if synth else None,
-                    effect_catalog=True,
+                    effect_catalog=True, clip_readback=True,
+                    root_note=getattr(song, "root_note", 0),
+                    scale_name=getattr(song, "scale_name", "Major"),
+                    scale_mode=bool(getattr(song, "scale_mode", False)),
                     tracks=[dict(name=t.name, midi=t.has_midi_input) for t in song.tracks],
                     bar=4 * song.signature_numerator / song.signature_denominator,
                     devices=[dict(name=d.name, params=[p.name for p in d.parameters][:128])
@@ -272,6 +368,10 @@ def execute(song, browser, action, note_type, library=None):
         return song.tempo
     if target[0] < 0:
         raise ValueError("Select a regular track first")
+    if op == "read_clip":
+        return snapshot(song, track)
+    if op == "edit_copy":
+        return edit_copy(song, track, action)
     if op == "inspect":
         return dict(target=target, devices=[d.name for d in track.devices],
                     volume=track.mixer_device.volume.value, pan=track.mixer_device.panning.value,
@@ -320,7 +420,7 @@ def execute(song, browser, action, note_type, library=None):
             slot.fire()
         return "Launched %d clips together" % len(pending)
     if op == "clip":
-        return write_clip(track, action, note_type)
+        return write_clip(track, action, note_type, view=song.view)
     if op == "effect":
         item = effect(browser.audio_effects, action["name"])
         if item is None:

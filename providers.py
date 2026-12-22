@@ -8,7 +8,10 @@ MODELS = ("qwen3:8b", "qwen3:4b-instruct")
 WHISPER = "small.en"
 VOCABULARY = ("Ableton Live music production. MIDI, bass, bassline, bass guitar, Abel Bass, "
               "Upright Bass, Grand Piano, 808 Core Kit, hi-hats, snare, kick, Dorian, "
-              "Reverb, Delay, EQ Eight, Auto Filter, Saturator, Compressor, Dry/Wet.")
+              "drum and bass, DnB, liquid, jungle, neurofunk, reggae, one-drop, steppers, "
+              "dub, hip-hop, boom bap, lo-fi, trap, syncopation, swing, "
+              "Reverb, Delay, EQ Eight, Auto Filter, Saturator, Compressor, Dry/Wet. "
+              "Slash groove, slash keys, slash drums, slash bass, slash styles.")
 
 
 def object_schema(**fields):
@@ -21,14 +24,20 @@ NUMBER = {"type": "number"}
 NOTES = {"type": "array", "minItems": 1, "maxItems": 512, "items": {
     "type": "array", "minItems": 4, "maxItems": 4, "items": NUMBER}}
 FIELDS = {
+    "bassline": ("key", "mode", "bars", "style", "syncopation", "humanization", "variation"),
+    "edit": ("kind", "first", "last", "amount"),
     "replace": ("name",), "audition": ("name",), "end_preview": (), "undo": (),
     "play": (), "stop": (), "hum": (), "create": ("kind", "name"), "select": ("name",),
     "rename": ("name",), "instrument": ("name",), "effect": ("name",), "search": ("name",),
     "tempo": ("bpm",), "set": ("device", "param", "percent"), "clip": ("beats", "notes"),
 }
-ACTION = object_schema(op={"type": "string", "enum": list(FIELDS)}, kind={"enum": ["midi", "audio"]},
+INTEGER = {"type": "integer"}
+ACTION = object_schema(op={"type": "string", "enum": list(FIELDS)},
+                       kind={"enum": ["midi", "audio", "vary", "swing", "humanize", "transpose"]},
                        name=STRING, number={"type": "integer"}, bpm=NUMBER, device=STRING,
-                       param=STRING, percent=NUMBER, beats=NUMBER, notes=NOTES)
+                       param=STRING, percent=NUMBER, beats=NUMBER, notes=NOTES,
+                       key=STRING, mode=STRING, bars=INTEGER, style=STRING, syncopation=NUMBER,
+                       humanization=NUMBER, variation=NUMBER, first=INTEGER, last=INTEGER, amount=NUMBER)
 ACTION["required"] = ["op"]
 FORMAT = object_schema(actions={"type": "array", "maxItems": 24, "items": ACTION})
 FORMAT["properties"]["message"] = STRING
@@ -50,11 +59,18 @@ def validate_plan(result):
             raise ValueError(f"Unexpected or missing arguments for {op}. Please rephrase.")
         for field in fields:
             value = action[field]
-            if field in ("name", "device", "param"):
+            if field in ("name", "device", "param", "style", "key", "mode"):
                 if not isinstance(value, str) or (op != "search" and not value.strip()):
                     raise ValueError(f"Invalid {field} for {op}")
+            elif field == "kind" and op == "edit":
+                if value not in ("vary", "swing", "humanize", "transpose"):
+                    raise ValueError("Unsupported edit")
             elif field == "kind" and value not in ("midi", "audio"):
                 raise ValueError("Expected a MIDI or audio track")
+            elif field in ("first", "last", "bars") and type(value) is not int:
+                raise ValueError("Bar numbers must be integers")
+            elif field in ("amount", "variation", "syncopation", "humanization") and type(value) not in (float, int):
+                raise ValueError(f"Invalid {field}")
             elif field == "number" and (type(value) is not int or value < 1):
                 raise ValueError("Invalid track number")
             elif field in ("bpm", "percent"):
