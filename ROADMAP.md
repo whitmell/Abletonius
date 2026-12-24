@@ -1,5 +1,7 @@
 # Abletonius development roadmap
 
+See the [follow-up roadmap](ROADMAP-NEXT.md) for the browser interface and proposed Phases 6–12.
+
 **Current stage — Phase 5 is in user testing.** Editable preferences, local retrieval, personal scoring and optional feedback history build on the first four phases.
 
 This document carries forward the architecture proposed in the ChatGPT *Ableton AI Control Application* conversation. It records implementation decisions and testing separately from future proposals. See the [README](README.md) for installation and commands.

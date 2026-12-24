@@ -2,7 +2,7 @@
 
 Voice-driven MIDI sketching for Ableton Live 12 on Windows. Experimental. Start with a disposable set, headphones and low monitor volume. Commands act immediately.
 
-See the [five-phase roadmap](ROADMAP.md) for local inference, retrieval, composition, playback analysis and personalization.
+See the [five-phase roadmap](ROADMAP.md) for the original plan and the [follow-up roadmap](ROADMAP-NEXT.md) for the interface and Phases 6–12.
 
 ## Setup
 
@@ -27,6 +27,23 @@ See the [five-phase roadmap](ROADMAP.md) for local inference, retrieval, composi
    After setup, the default client works offline. Speech uses faster-whisper small.en on the CPU with INT8 and Silero VAD. Planning uses Qwen3 via Ollama on 127.0.0.1:11434. The first command can be slow while the models load. If the server is unavailable, start Ollama and check `ollama list`. Slash commands work without either model.
 
 Type **/live** or say “slash live” to open Live 12 or bring its window forward. Wait for the set to load before sending track commands. For multiple editions or a custom install, set the environment variable `ABLETONIUS_LIVE_EXE` to the full executable path.
+
+## Local web interface
+
+After setup steps 1–3, launch the browser client from PowerShell.
+
+~~~powershell
+.\.venv\Scripts\python.exe web_ui.py
+~~~
+
+The server opens [Abletonius](http://127.0.0.1:8765/) in your browser. Use Chrome or Edge. Pass `--no-browser` to skip opening a tab or `--port 8766` to change ports. Press Ctrl+C in the terminal to stop the server.
+
+- Try **Show tracks** to check the Live connection. Type a request and press Enter, or pick a shortcut from **Commands** and review it before sending.
+- Click **Listen** or press Space outside the input. Allow microphone access when prompted. The orb and side meters respond to input. Pause for 2.5 seconds or click the listening button to send. Press Esc or click × to discard the recording. Each recording is limited to one minute.
+- For hands-free use, enable **Keep listening** in settings or enter `/listen`. Say “stop listening” or press Esc to end the loop. Stopping the loop cannot undo a command already sent.
+- Settings also include reduced motion and microphone selection. Additional device names appear after microphone access. Browser microphone selection applies to voice commands. The Python client handles `/hum` and Windows audio capture separately.
+
+The browser sends speech to local Whisper over loopback. The server uses Ollama for planning. Tabs share one server session. Command history shows the last 50 results in this tab and clears on reload. Clearing it leaves the server's conversational context, preferences and optional feedback log intact. Avoid running another client against the same set simultaneously.
 
 ## Phase 5 — Personalization
 

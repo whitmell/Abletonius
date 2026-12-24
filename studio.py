@@ -699,7 +699,7 @@ def prepare_alternative(role, actions, token):
     return True
 
 
-def main(recognizer=None, planner=None, *, profile=None):
+def main(recognizer=None, planner=None, *, profile=None, interface=None):
     recognizer = recognizer or Whisper()
     planner = planner or Ollama()
     print(f"Speech: {type(recognizer).__name__} | Planner: {getattr(planner, 'model', 'OpenAI')}")
@@ -723,12 +723,16 @@ def main(recognizer=None, planner=None, *, profile=None):
         try:
             if delay:
                 time.sleep(delay)
-            command = "" if continuous else input("> ").strip()
+            request = interface.read() if interface else ("" if continuous else input("> ").strip())
+            command = "" if isinstance(request, bytes) else request
             original = command
             parent = None
             if not command:
                 try:
-                    command = speech(recognizer)
+                    if interface:
+                        command = normalize_command(recognizer.transcribe(request).strip())
+                    else:
+                        command = speech(recognizer)
                     delay = 0
                 except Silence:
                     delay = 0
@@ -743,10 +747,15 @@ def main(recognizer=None, planner=None, *, profile=None):
                     if continuous:
                         continue
                     raise ValueError("No speech detected")
-                print(command)
+                if interface:
+                    interface.transcript(command)
+                else:
+                    print(command)
                 original = command
                 if re.search(r"\bstop listening\b", command, re.I):
                     continuous = False
+                    if interface:
+                        print("Listening stopped.")
                     continue
                 if unfinished(command):
                     print("That sounded unfinished. Please repeat the full request. No changes made.")
@@ -754,6 +763,9 @@ def main(recognizer=None, planner=None, *, profile=None):
                 command = spoken_command(command)
                 if command.startswith("/"):
                     print(command)
+            if interface and command in ("/listen", "/quit"):
+                print("Use Listen to speak or close this tab to leave.")
+                continue
             if command == "/listen":
                 continuous = True
                 continue
