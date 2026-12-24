@@ -1,6 +1,6 @@
 # Abletonius development roadmap
 
-**Current stage — Phase 3 is implemented and in hands-on testing.** Local composition, Session clip readback and non-destructive variations now sit alongside speech and retrieval.
+**Current stage — Phase 5 is in user testing.** Editable preferences, local retrieval, personal scoring and optional feedback history build on the first four phases.
 
 This document carries forward the architecture proposed in the ChatGPT *Ableton AI Control Application* conversation. It records implementation decisions and testing separately from future proposals. See the [README](README.md) for installation and commands.
 
@@ -9,8 +9,8 @@ This document carries forward the architecture proposed in the ChatGPT *Ableton 
 | 1. Local inference | Implemented | Speak, hum and control Live without a cloud account. |
 | 2. Knowledge base | Implemented | Ask for a sound and get a plan grounded in the installed edition, devices and manuals. |
 | 3. Musical intelligence | **Testing in Live** | Refine rhythm, harmony and phrasing while preserving the parts that already work. |
-| 4. Audio awareness | Planned | Ask Abletonius to listen to playback and evaluate a change. |
-| 5. Personalization | Planned | Reuse preferred sounds and learn from accepted edits and corrections. |
+| 4. Audio awareness | **Testing in Live** | Measure playback, compare a change and check isolated kick and bass stems. |
+| 5. Personalization | Testing | Reuse preferred sounds, phrases and edits. Compare and teach pass rankings. |
 
 ## Design goals
 
@@ -37,8 +37,8 @@ flowchart TD
     Bridge <--> Live[Ableton Live]
     Knowledge[Phase 2 documentation retrieval] --> LLM
     Commands <--> Music[Phase 3 music engine]
-    Live -.-> Analysis[Phase 4 audio analysis]
-    Analysis -.-> LLM
+    Live -->|Windows playback or exports| Analysis[Phase 4 audio analysis]
+    Analysis -->|Measurements for local feedback| LLM
     Preferences[Phase 5 preferences] -.-> LLM
     Commands -.-> Voice[Optional local spoken feedback]
 ```
@@ -149,17 +149,47 @@ The [music engine](music.py) turns scale degrees, rhythmic patterns and seeded v
 
 ## Phase 4 — Audio awareness
 
-**Goal.** Give Abletonius a local playback signal to evaluate. Decide how to capture a selected track or mix on Windows without confusing it with microphone input. Evaluate librosa on CPU for timing, level and frequency analysis.
+**Reference recreation.** The optional [reference workflow](README.md#recreate-a-reference-from-any-app) follows Windows playback independently of the mix meter. Local Hybrid Demucs separates four estimated stems. Basic Pitch, drum onset detection and tempo estimation produce a short MIDI sketch. The user reviews the proposed instruments and effects before creating tracks in Live. This is an approximation for steady 4/4 passages. Model separation does not guarantee isolated signals for masking measurements.
 
-For “Is the bass masking the kick?”, compare the signals, explain the evidence and suggest a reversible adjustment. Compare the same passage before and after the change.
+The [playback analyzer](playback.py) captures a Windows WASAPI loopback output or reads an exported passage. It has no microphone fallback. Solo a track manually for an isolated signal. See the [playback workflow](README.md#phase-4--playback-analysis).
 
-**Proposed exit check.** Use known reference recordings and Live playback to test measurements, routing, latency and false conclusions. The assistant should say when it cannot isolate a source.
+The analyzer uses 100 ms Hann windows at 20 ms intervals. It checks timing by circular envelope correlation (minimum 0.75) before comparing peak, RMS and low-end share. Repeating rhythms can match unrelated material. For “Is the bass masking the kick?”, supply two aligned stems. During frames within 10 dB of maximum kick-band power, it estimates the share of kick energy where bass is within 6 dB or louder in the same bins. The 30% warning threshold is a heuristic. Check by ear before accepting a change.
+
+**Verification.** Synthetic tests cover levels, frequency bands, stereo polarity, timing shifts, silence and overlap controls. Two three-second Abel Bass browser previews on the Legion's Realtek output agreed within 0.1 dB in peak and RMS. An eight-second stereo 80 Hz CPU test took about 0.19 s on first use and 0.10 s warm with the NumPy analyzer. A separate librosa STFT and RMS check took about 22 s including cold import and compilation and 0.07 s warm. The checks do different amounts of work. NumPy keeps startup short and avoids another runtime dependency. Full mixes, varied routing and perceptual judgments still need listening tests.
+
+### Phase 4.1 — Musical transcription accuracy
+
+Implemented and tested against the [local reference benchmark](README.md#repeat-the-reference-benchmark). The first render used 87 BPM and five bars, with spoken phrases mapped to a synth lead. The revised transcription chooses 174 BPM and eight bars starting near 0.486 seconds, identifies the two-step drum pattern and skips the voice fragments. It preserves timing offsets, checks bass octave errors and compensates for the Sub Sub Bass register at MIDI output. Test 2 restored the median low peak to 55 Hz.
+
+### Phase 4.2 — Measured instrument matching and gain staging
+
+The Test 5 revision tracks sustained tones in bass and harmony, filters out effects presets for harmony and uses note duration to rank short keyboard sounds. The reference benchmark checks the opening bass sustain and limits short fragments in both parts.
+
+Implemented and tested in Live 12 Intro. See the [calibration workflow](README.md#phase-42--instrument-matching-drum-pads-and-gain-staging). A four-note audition builds an acoustic index. The client matches separated stems, adjusts drum velocities and stages the new track faders. The Remote Script checks loaded pad names and chains before writing clips. The mix check reports playback differences for review.
+
+The first local calibration measured 14 presets. On the eight-bar regression passage the selected 909 Core Kit, Sub Sub Bass and Basic Mellow Pad retained the 55 Hz median low peak and reduced summed four-band error from 44.6 points in Test 2 to 33.4 points in the loopback recording. The original still had considerably more upper-frequency energy.
+
+### Phase 4.3 — Production matching
+
+Implemented [effect estimation](README.md#phase-43--production-matching) for EQ, compression, saturation, stereo width, delay timing and feedback, and reverb decay. The controls were checked against Live 12 Intro. On the aligned eight-bar benchmark, the revised drum EQ and compression plus gain-compensated harmony width reduced total absolute band error from 15.6 to 11.1 points while preserving the 55 Hz low peak. This measures balance on one example. Delay and reverb detection have synthetic tests and still need varied musical examples.
+
+### Phase 4.4 — Iterative listening and refinement
+
+Implemented [iterative refinement](README.md#phase-44--iterative-listening-and-refinement). The client aligns playback with the original passage and compares timing, pitch, dynamics, frequency balance and stereo width. It tries bounded changes to instrument brightness, hi-hat velocities, effects and faders. It retains the lowest eligible error and allows previous settings to be restored. The separate `/checkmix` command remains read-only.
+
+In the initial Live 12 Intro test on the eight-bar reference, four-band error fell from 14.9 to 8.1 points. Stereo width and crest factor still differed from the source. Repeated recordings vary, so compare within each run.
+
+**Individual notes and instrument auditions.** The extended loop tests source-derived pitch and timing edits, then auditions an additional calibrated preset per role when Live has room. Original note IDs anchor reversible edits. Spare tracks hold alternative instruments and processing. Pass recall switches track mutes, notes and settings together.
+
+In a controlled Live test, a bass note raised two semitones and delayed by 0.1 beat returned to MIDI 37 at beat zero. The other 19 notes stayed unchanged. In the separate clean run, the loop rejected the timing edits and the three alternate presets. The winning mix pass reduced four-band error from 13.5 to 9.6 points. The 55 Hz median low peak was preserved. The metric is a heuristic and the reference contains few ambiguous pitched voices. Further tests should cover chords, overlapping sources and other genres.
 
 ## Phase 5 — Personalization
 
 **Goal.** Learn which sounds, phrases and edits the musician prefers. Begin with editable local preferences and retrieval. Consider LoRA or QLoRA only after repeated corrections reveal behavior that prompts, retrieval and the music engine do not address.
 
-The original proposal called for collecting examples early. **Persistent training logs are still proposed.** The current session history is temporary. A future opt-in local record should link the original command, relevant Live state, generated actions, execution results, subsequent corrections and explicit acceptance or rejection. Keep raw audio out by default and provide review and deletion controls.
+**Implemented.** The [personalization workflow](README.md#phase-5--personalization) supports style-specific defaults, editable phrase shortcuts, relevant personal notes for Ollama and bounded adjustments to refinement weights from explicit comparisons. The optional SQLite history links commands, selected Live state, plans, execution results, explicit corrections and ratings. It excludes raw audio and supports review and deletion. Logging is off by default.
+
+**Initial evaluation.** With Qwen3 8B and a simulated piano track, the baseline and documentation-only configurations each produced two of three expected plans. The personalized run produced three of three, including the remembered reverb amount and an explicit override. The [evaluation](evaluate_personalization.py) uses a temporary profile. This is a small functional check. Longer-term acceptance rates and repeated corrections still need user feedback.
 
 Use retrieval for updated manuals, plug-in knowledge and changing preferences. Evaluate fine-tuning for recurring tool-selection errors, personal terminology and composition style. Preserve a held-out set of commands and musical examples.
 

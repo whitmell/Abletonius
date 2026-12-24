@@ -21,6 +21,8 @@ def write_clip(track, action, note_type, pending=None, view=None):
     if not 0 < length <= 256 or not 1 <= len(notes) <= 512:
         raise ValueError("Expected 1-512 notes and at most 256 beats")
     specs = []
+    if action.get("verify_drums"):
+        notes = map_drums(track, notes)
     for pitch, start, duration, velocity in notes:
         if not (type(pitch) is int and 0 <= pitch <= 127 and
                 type(velocity) is int and 1 <= velocity <= 127 and
@@ -121,6 +123,8 @@ class Library:
     """Walk Live's browser incrementally so indexing yields to the display loop."""
     def __init__(self):
         self.previous = []
+        self.probe = None
+        self.refinement = None
         self.previewing = False
         self.reset()
 
@@ -314,9 +318,269 @@ def edit_copy(song, track, action):
     return "Launched variation in slot %d (%d notes changed)" % (slots.index(dest) + 1, len(changes))
 
 
+def drum_map(track):
+    """Resolve only playable pads. Empty pads can carry default labels."""
+    choices = {}
+    def visit(devices):
+        for device in devices:
+            if getattr(device, "can_have_drum_pads", False):
+                for pad in device.drum_pads:
+                    chains = [c for c in pad.chains if c.devices and not c.mute]
+                    if not chains or pad.mute:
+                        continue
+                    name = " ".join([pad.name] + [c.name for c in chains]).casefold()
+                    name = re.sub("[^a-z0-9]", "", name)
+                    if "kick" in name or "bassdrum" in name or name.startswith("bd"):
+                        role = 36
+                    elif "snare" in name or name.startswith("sd"):
+                        role = 38
+                    elif "hat" in name or "hh" in name:
+                        role = 46 if "open" in name or "ohh" in name or "hho" in name else 42
+                    else:
+                        continue
+                    choices.setdefault(str(role), []).append(int(pad.note))
+            elif getattr(device, "can_have_chains", False):
+                for chain in device.chains:
+                    if not chain.mute:
+                        visit(chain.devices)
+    visit(track.devices)
+    return {k: min(v, key=lambda p: abs(p-int(k))) for k, v in choices.items()}
+
+
+def map_drums(track, notes):
+    mapping = drum_map(track)
+    missing = {p for p, *_ in notes if str(p) not in mapping}
+    if missing:
+        raise ValueError("Cannot verify loaded drum pads for " + str(sorted(missing)))
+    return [[mapping[str(p)], t, d, v] for p, t, d, v in notes]
+
+
+def set_gain(track, db):
+    if type(db) not in (float, int) or not -48 <= db <= 0:
+        raise ValueError("Expected a new-track gain between -48 and 0 dB")
+    volume = track.mixer_device.volume
+    def decibels(value):
+        label = volume.str_for_value(value).replace(",", ".").replace("−", "-")
+        if "inf" in label.casefold():
+            return -100.
+        return float(label.split("dB")[0].strip())
+    lo, hi = volume.min, volume.max
+    for _ in range(16):
+        mid = (lo + hi)/2
+        if decibels(mid) < db:
+            lo = mid
+        else:
+            hi = mid
+    volume.value = hi
+    if abs(decibels(volume.value)-db) > .25:
+        raise ValueError("Could not verify Live's volume scale.")
+
+
+def probe_action(song, action, library, note_type):
+    """Audition a preset on a disposable track in a stopped blank set."""
+    if action["op"] == "probe_start":
+        if (library.probe or song.is_playing or song.record_mode or song.session_record
+                or song.metronome or len(song.tracks) >= 16 or
+                any(t.devices or t.solo or any(s.has_clip for s in t.clip_slots) or
+                    getattr(t, "arrangement_clips", ()) for t in song.tracks)):
+            raise ValueError("Use a stopped blank set with recording and metronome off for /indexsounds.")
+        previous = song.view.selected_track
+        song.create_midi_track(-1)
+        track = list(song.tracks)[-1]
+        track.name = "Abletonius Calibration"
+        song.view.selected_track = track
+        library.probe = (track, previous, action["token"], song.current_song_time)
+        return track_id(song, track)
+    if not library.probe or library.probe[2] != action["token"]:
+        raise ValueError("No matching calibration in progress.")
+    track, previous, _, position = library.probe
+    if (track not in list(song.tracks) or track.name != "Abletonius Calibration"
+            or len(track.devices) > 1 or song.record_mode or song.session_record
+            or getattr(track, "arrangement_clips", ())):
+        raise ValueError("Calibration track changed. Check the set manually.")
+    if action["op"] == "probe_fire":
+        if track != song.view.selected_track or song.is_playing or any(s.has_clip for s in track.clip_slots):
+            raise ValueError("Calibration interrupted.")
+        set_gain(track, -12.)
+        pending = []
+        write_clip(track, action, note_type, pending)
+        pending[0].clip.name = "Abletonius Calibration"
+        pending[0].clip.looping = False
+        pending[0].fire()
+        return "Playing calibration"
+    if action["op"] == "probe_end":
+        clips = [s.clip for s in track.clip_slots if s.has_clip]
+        if len(clips) > 1 or any(c.name != "Abletonius Calibration" for c in clips):
+            raise ValueError("Calibration clip changed. Check the set manually.")
+        if clips:
+            song.stop_playing()
+            song.current_song_time = position
+        song.delete_track(list(song.tracks).index(track))
+        library.probe = None
+        if previous in list(song.tracks):
+            song.view.selected_track = previous
+        return "Calibration finished"
+    raise ValueError("Unknown calibration action")
+
+
+class Refinement:
+    """One recreation. All changes are absolute offsets from its original state."""
+    limits = {"level": 4, "hats": 12, "high": 3, "width": 6, "compression": 15,
+              "brightness": 5, "timing": .06, "alternate": 1}
+
+    def __init__(self, song, token, parts, slots):
+        self.token, self.tempo = token, song.tempo
+        self.rows = {}
+        for part, slot in zip(parts, slots):
+            index, name = part["target"]
+            track = song.tracks[index]
+            role = name[4:]
+            if name[:4] not in ("Ref ", "Alt ") or role not in ("Drums", "Bass", "Harmony", "Lead"):
+                raise ValueError("Expected newly recreated tracks.")
+            controls = {}
+            for i, device in enumerate(track.devices):
+                for p in device.parameters:
+                    key = {("Channel EQ", "High Gain"): "high", ("Utility", "Stereo Width"): "width",
+                           ("Compressor", "Dry/Wet"): "compression"}.get((device.name, p.name))
+                    if i == 0 and p.name.lower() in ("bright", "brightness"):
+                        key = "brightness"
+                    if key and p.is_enabled and not p.is_quantized:
+                        controls[key] = (p, p.value)
+            hats = set()
+            if role == "Drums":
+                mapping = drum_map(track)
+                hats = {mapping[str(k)] for k in (42, 46) if str(k) in mapping}
+            volume = track.mixer_device.volume
+            key = name if name.startswith("Alt ") else role
+            def order(n):
+                if role == "Drums":
+                    pad = next((int(k) for k, v in mapping.items() if v == n.pitch), n.pitch)
+                    return n.start_time, pad, n.note_id
+                return note_key(n)
+            self.rows[key] = (track, slot, slot.clip, controls, hats, volume.value,
+                               float(volume.str_for_value(volume.value).replace(",", ".").replace("−", "-").split("dB")[0]),
+                               {n.note_id: (n.velocity, n.start_time, n.pitch, n.duration, i)
+                                for i, n in enumerate(sorted(loop_notes(slot.clip), key=order))})
+        self.expected = self.signature(song)
+
+    def signature(self, song):
+        result = [song.tempo]
+        for role, (track, slot, clip, controls, *_) in self.rows.items():
+            name = role if role.startswith("Alt ") else "Ref "+role
+            if (track not in list(song.tracks) or track.name != name or not slot.has_clip
+                    or slot.clip != clip or clip.is_recording or track.solo):
+                raise ValueError("Recreated track changed or muted.")
+            result.append((track.mute, tuple(track.devices), track.mixer_device.volume.value, clip.loop_start,
+                           clip.loop_end, sorted(note_key(n) for n in loop_notes(clip)),
+                           tuple(p.value for p, _ in controls.values())))
+        return result
+
+    def apply(self, changes):
+        for key, (track, slot, clip, controls, hats, volume, db, original) in self.rows.items():
+            alt = key.startswith("Alt ")
+            role = key[4:] if alt else key
+            values = changes.get(role, {})
+            active = bool(values.get("alternate")) == alt
+            if track.mute == active:
+                track.mute = not active
+            if not active:
+                values = {}
+            if values.get("level"):
+                set_gain(track, max(-48., min(0., db+values["level"])))
+            else:
+                track.mixer_device.volume.value = volume
+            for key, (p, base) in controls.items():
+                delta = values.get(key, 0) / (30 if key == "high" else 100)
+                p.value = max(p.min, min(p.max, base+delta*(p.max-p.min)))
+            notes = loop_notes(clip)
+            edited = False
+            for n in notes:
+                velocity, time, pitch, duration, index = original[n.note_id]
+                if n.pitch in hats and values.get("hats"):
+                    velocity = min(120, max(1, velocity+values.get("hats", 0)))
+                if values.get("timing"):
+                    time = max(clip.loop_start, min(clip.loop_end-n.duration, time+values["timing"]))
+                shift, offset, trim = values.get("notes", {}).get(str(index), (0, 0, 0))
+                pitch += shift
+                time += offset
+                duration -= trim
+                if (not 0 <= pitch <= 127 or time < clip.loop_start or duration <= 0
+                        or time+duration > clip.loop_end+1e-5):
+                    raise ValueError("Note correction outside clip.")
+                if (abs(n.start_time-time) > 1e-5 or n.velocity != velocity
+                        or pitch != n.pitch or abs(n.duration-duration) > 1e-5):
+                    n.velocity, n.start_time = float(velocity), float(time)
+                    n.pitch, n.duration = pitch, float(duration)
+                    edited = True
+            if edited:
+                clip.apply_note_modifications(notes)
+
+    def run(self, song, action, note_type=None):
+        if (song.record_mode or song.session_record or song.metronome or
+                any(t.solo or getattr(t, "arrangement_clips", ()) for t in song.tracks)):
+            raise ValueError("Use a Session-only set with recording, solos and metronome off.")
+        if self.expected != self.signature(song):
+            raise ValueError("Recreation changed since the last pass. Leaving your edits intact.")
+        if action["op"] == "refine_info":
+            return {role: ["level", *row[3]] + (["hats", "timing"] if row[4] else [])
+                    for role, row in self.rows.items()}
+        if action["op"] == "refine_notes":
+            return {role: sorted(row[-1].values(), key=lambda n: n[-1])
+                    for role, row in self.rows.items() if not role.startswith("Alt ")}
+        if action["op"] == "refine_add":
+            part = action["part"]
+            index, name = part["target"]
+            track = song.view.selected_track
+            if (not name.startswith("Alt ") or name in self.rows or name[4:] not in self.rows
+                    or track_id(song, track) != [index, name] or any(s.has_clip for s in track.clip_slots)
+                    or song.is_playing):
+                raise ValueError("Expected a new empty audition track.")
+            pending = []
+            track.mute = True
+            write_clip(track, part, note_type, pending)
+            other = Refinement(song, self.token, [part], pending)
+            self.rows.update(other.rows)
+            self.expected = self.signature(song)
+            return "Prepared "+name
+        changes = action["changes"]
+        for role, values in changes.items():
+            if (role not in self.rows or role.startswith("Alt ")
+                    or (values.get("alternate") and "Alt "+role not in self.rows)
+                    or any(k not in self.limits or type(v) not in (float, int)
+                           or not abs(v) <= self.limits[k] for k, v in values.items() if k != "notes")):
+                raise ValueError("Invalid refinement.")
+            for index, (shift, offset, trim) in values.get("notes", {}).items():
+                if (not index.isdigit() or int(index) >= len(self.rows[role][-1])
+                        or type(shift) is not int or abs(shift) > 12 or (role == "Drums" and shift)
+                        or not abs(offset) <= .16 or not 0 <= trim <= .32):
+                    raise ValueError("Invalid note correction.")
+        song.stop_playing()
+        song.stop_all_clips(False)
+        try:
+            self.apply(changes)
+            self.expected = self.signature(song)
+            if action.get("play"):
+                for track, slot, *_ in self.rows.values():
+                    if not track.mute:
+                        slot.fire()
+        except Exception:
+            song.stop_playing()
+            self.apply({})
+            self.expected = self.signature(song)
+            raise
+        return "Applied reference settings"
+
+
 def execute(song, browser, action, note_type, library=None):
     track = song.view.selected_track
     op = action["op"]
+    if op in ("refine_info", "refine_apply", "refine_add", "refine_notes"):
+        session = library.refinement
+        if not session or session.token != action.get("token"):
+            raise ValueError("Recreate the reference again before refining.")
+        return session.run(song, action, note_type)
+    if op in ("probe_start", "probe_fire", "probe_end"):
+        return probe_action(song, action, library, note_type)
     if op == "stop":
         song.stop_playing()
         return "Stopped"
@@ -333,7 +597,7 @@ def execute(song, browser, action, note_type, library=None):
     if op == "state":
         synth = instrument(track) if library is not None else None
         return dict(target=target, bpm=song.tempo, instrument=synth.name if synth else None,
-                    effect_catalog=True, clip_readback=True,
+                    effect_catalog=True, clip_readback=True, acoustic_version=1, refinement_version=2,
                     root_note=getattr(song, "root_note", 0),
                     scale_name=getattr(song, "scale_name", "Major"),
                     scale_mode=bool(getattr(song, "scale_mode", False)),
@@ -350,6 +614,8 @@ def execute(song, browser, action, note_type, library=None):
         new = list(song.tracks)[-1]
         new.name = name
         song.view.selected_track = new
+        if "gain_db" in action:
+            set_gain(new, action["gain_db"])
         return track_id(song, new)
     if op == "select":
         index = action["index"]
@@ -370,6 +636,8 @@ def execute(song, browser, action, note_type, library=None):
         raise ValueError("Select a regular track first")
     if op == "read_clip":
         return snapshot(song, track)
+    if op == "pads":
+        return drum_map(track)
     if op == "edit_copy":
         return edit_copy(song, track, action)
     if op == "inspect":
@@ -414,8 +682,12 @@ def execute(song, browser, action, note_type, library=None):
             index, name = part["target"]
             if not 0 <= index < len(song.tracks) or song.tracks[index].name != name:
                 raise ValueError("Track list changed before launch")
+            if part.get("verify_drums"):
+                map_drums(song.tracks[index], part["notes"])
         for part in parts:
             write_clip(song.tracks[part["target"][0]], part, note_type, pending)
+        if action.get("refine_token"):
+            library.refinement = Refinement(song, action["refine_token"], parts, pending)
         for slot in pending:
             slot.fire()
         return "Launched %d clips together" % len(pending)

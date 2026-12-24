@@ -314,9 +314,15 @@ def spoken_command(text):
     elif not re.match(r"groove[\s,:]+[a-g](?:[#♯b♭]|[- ](?:sharp|flat))?\s+", line, re.I):
         return text
     line = re.sub(r"^end preview\b", "endpreview", line, flags=re.I)
+    line = re.sub(r"^index sounds\b", "indexsounds", line, flags=re.I)
+    line = re.sub(r"^index status\b", "indexstatus", line, flags=re.I)
+    line = re.sub(r"^check mix\b", "checkmix", line, flags=re.I)
     head, _, args = line.partition(" ")
     op = head.casefold().rstrip(",:")
     args = args.strip(" ,:")
+    if op == "refine" or (op == "prefer" and args.casefold().startswith("pass ")):
+        args = re.sub(r"\b" + NUMBER + r"\b", lambda m: str(number(m[0])), args.casefold())
+        args = re.sub(r"\bzero\b", "0", args)
     if op in ("groove", "bass", "drums", "keys"):
         fields = re.sub(r"[\s,:]+", " ", args.casefold())
         fields = re.sub(r"^([a-g])[- ]sharp\b", r"\1#", fields)

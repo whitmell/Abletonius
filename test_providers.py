@@ -37,7 +37,7 @@ class ProviderTests(unittest.TestCase):
         "Create separate tracks for drums, bass, and piano. Use a", "Stop listening."])
     @patch("builtins.input", side_effect=["/listen", "/quit"])
     def test_incomplete_voice_command_never_reaches_live(self, user, speech, live, output):
-        studio.main()
+        studio.main(profile=studio.Profile(None))
         live.assert_not_called()
         self.assertEqual(speech.call_count, 2)
         self.assertFalse(studio.unfinished("Write a song in A."))
@@ -111,7 +111,7 @@ class ProviderTests(unittest.TestCase):
     @patch("studio.speech", side_effect=[studio.Silence(), "", "Stop listening."])
     @patch("builtins.input", side_effect=["/listen", "/quit"])
     def test_idle_listening(self, user, speech, live, output):
-        studio.main()
+        studio.main(profile=studio.Profile(None))
         self.assertEqual(speech.call_count, 3)
         live.assert_not_called()
 
@@ -121,7 +121,7 @@ class ProviderTests(unittest.TestCase):
     @patch("studio.speech", side_effect=["Audition nonsense", "Audition able base.", "Stop listening."])
     @patch("builtins.input", side_effect=["/listen", "/quit"])
     def test_listen_after_missing_preset(self, user, speech, live, output):
-        studio.main()
+        studio.main(profile=studio.Profile(None))
         self.assertEqual(speech.call_count, 3)
         self.assertEqual(live.call_args.args[0]["name"], "Abel Bass.adg")
 
@@ -130,7 +130,7 @@ class ProviderTests(unittest.TestCase):
     @patch("studio.speech", side_effect=["Play", "Stop listening."])
     @patch("builtins.input", side_effect=["/listen", "/quit"])
     def test_listen_after_timeout_without_replay(self, user, speech, live, output):
-        studio.main()
+        studio.main(profile=studio.Profile(None))
         self.assertEqual(speech.call_count, 2)
         self.assertEqual(live.call_count, 2)
 
@@ -139,5 +139,5 @@ class ProviderTests(unittest.TestCase):
     @patch("studio.speech", side_effect=[RuntimeError("mic"), RuntimeError("mic"), "Stop listening."])
     @patch("builtins.input", side_effect=["/listen", "/quit"])
     def test_capture_backoff(self, user, speech, sleep, output):
-        studio.main()
+        studio.main(profile=studio.Profile(None))
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2])

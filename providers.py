@@ -11,7 +11,8 @@ VOCABULARY = ("Ableton Live music production. MIDI, bass, bassline, bass guitar,
               "drum and bass, DnB, liquid, jungle, neurofunk, reggae, one-drop, steppers, "
               "dub, hip-hop, boom bap, lo-fi, trap, syncopation, swing, "
               "Reverb, Delay, EQ Eight, Auto Filter, Saturator, Compressor, Dry/Wet. "
-              "Slash groove, slash keys, slash drums, slash bass, slash styles.")
+              "Slash groove, slash keys, slash drums, slash bass, slash styles. "
+              "Slash live, slash analyze, slash compare, slash feedback, slash reference, slash recreate.")
 
 
 def object_schema(**fields):

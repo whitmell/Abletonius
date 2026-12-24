@@ -9,6 +9,7 @@ from genres import STYLES, genre
 from music import bassline, edit_notes, genre_parts, local_music, musical_request
 from providers import validate_plan
 from studio import main, plan, prepare_clip, run_actions, spoken_command
+from personalization import Profile
 
 STATE = dict(bar=4, target=[0, "Bass"], clip_readback=True)
 FUNK = "Give me a funky, syncopated four-bar bass line in E Dorian"
@@ -21,7 +22,7 @@ class SpokenShortcutTests(unittest.TestCase):
         with patch("studio.speech", side_effect=speech), patch("studio.plan") as planner, \
                 patch("builtins.input", side_effect=["/listen", "/quit"]), \
                 patch("studio.live", return_value=STATE), patch("studio.run_actions") as run:
-            main(Mock(), Mock())
+            main(Mock(), Mock(), profile=Profile(None))
         planner.assert_not_called()
         self.assertEqual(run.call_count, 2)
         for call, cmd in zip(run.call_args_list, ["/groove f minor 4 liquid 172", "/keys g major 4 one-drop"]):
